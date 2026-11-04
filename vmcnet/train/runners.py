@@ -1109,39 +1109,20 @@ def _compute_and_save_energy_statistics(
 
 import os
 def _run_teacher_pretraining(config: ConfigDict, logdir: str) -> P:
-    """Run teacher distillation and return its student weights for VMC setup."""
-    from vmcnet.train import pretrain_from_trained_net as teacher_pretrain
+    """用固定 teacher 轨道预训练 student，再将所得参数交给 VMC。"""
+    from vmcnet.train import pretrain_teacher_orbitals as teacher_pretrain
 
     teacher = config.pretrain.teacher
     if not teacher.checkpoint or not teacher.config:
         raise ValueError("启用 teacher 预训练时，必须指定 pretrain.teacher.checkpoint 和 config。")
     if jax.process_count() != 1:
-        raise ValueError("teacher 预训练目前只支持单主机运行。")
-    if teacher.mix_start_step < -1:
-        raise ValueError("pretrain.teacher.mix_start_step 必须为 -1 或非负数。")
+        raise ValueError("teacher 轨道预训练目前只支持单主机运行。")
     output_dir = os.path.join(logdir, "teacher_pretrain")
-    arguments = [
-        "--teacher-checkpoint", str(teacher.checkpoint),
-        "--teacher-config", str(teacher.config),
-        "--student-config", os.path.join(logdir, "config.json"),
-        "--output-dir", output_dir,
-    ]
-    for field in ("loss_mode", "sampling_strategy", "fixed_sample_count",
-                  "steps", "batch_size", "student_fraction",
-                  "burn_in", "student_burn_in", "mcmc_steps", "proposal_std",
-                  "learning_rate", "gradient_clip", "save_every",
-                  "energy_samples", "energy_burn_in"):
-        arguments.extend(("--" + field.replace("_", "-"), str(teacher[field])))
-    if teacher.mix_start_step >= 0:
-        arguments.extend(("--mix-start-step", str(teacher.mix_start_step)))
-    arguments.extend(("--seed", str(config.initial_seed)))
-    if teacher.test_energy:
-        arguments.append("--test-energy")
-    logging.info("开始 teacher → %s 预训练，结果保存到 %s", config.gq.type, output_dir)
-    output = teacher_pretrain.main(arguments)
+    logging.info("开始 teacher → %s 轨道预训练，结果保存到 %s", config.gq.type, output_dir)
+    output = teacher_pretrain.pretrain_from_config(config, output_dir)
     _, _, student_params, _, _ = utils.io.reload_vmc_state(
         str(output), "pretrained_student.npz")
-    logging.info("预训练完成；使用 %s 中的学生参数初始化 VMC。", output)
+    logging.info("轨道预训练完成；使用 %s 中的学生参数初始化 VMC。", output)
     return student_params
 
 
@@ -1156,8 +1137,10 @@ def run_molecule() -> None:
     )
 
     if config.pretrain.teacher.enabled and not reload_from_checkpoint:
-        from vmcnet.train.pretrain_from_trained_net import validate_problem_match
+        from vmcnet.train.pretrain_teacher_orbitals import (
+            validate_problem_match, validate_vmc_student)
 
+        validate_vmc_student(config)
         teacher_config_path = config.pretrain.teacher.config
         if not teacher_config_path:
             raise ValueError("启用 teacher 预训练时，必须指定 pretrain.teacher.config。")
@@ -1184,7 +1167,7 @@ def run_molecule() -> None:
     dtype_to_use = _get_dtype(config)
 
     # This stage is only run on a new training run. Resuming an existing VMC
-    # checkpoint must preserve its parameters and never redo distillation.
+    # checkpoint must preserve its parameters and never redo orbital pretraining.
     teacher_pretraining = bool(config.pretrain.teacher.enabled) and not reload_from_checkpoint
     if config.pretrain.teacher.enabled and reload_from_checkpoint:
         logging.info("正在恢复已有 VMC checkpoint，跳过 teacher 预训练。")

@@ -13,30 +13,49 @@ teacher_net/
 `config*.json`。两者必须来自同一次已收敛训练。每次预训练都会把实际使用的
 原始文件复制到新结果目录的 `teacher_source/`，并另存补齐旧字段后的配置。
 
-现在也可以在一次 `runners` 调用中完成 teacher 预训练和后续 VMC。设置
-学生网络及优化参数，再额外传入：
+现在在一次 `runners` 调用中，使用 `pretrain_teacher_orbitals` 完成
+teacher 轨道预训练，再继续 VMC。teacher 为 `ef_shrd_sym`；student 支持
+`ef_shrd_sym`、`so3_l0`，或 `so3` 且 `so3_params.readout_mode=mlp`。
+旧的 SO(3) 等变读出带 A/rank，不走轨道预训练。
+teacher/student 的 `ndet` 必须相同，轨道按行列式序号一一监督。
+
+例如，先设置与 teacher 一致的分子、精度及 student 网络，再增加：
 
 ```bash
-python -m vmcnet.train.runners \
-  --config.wfn_type=gaoqiao \
-  --config.gq.type=so3 \
-  --config.pretrain.teacher.enabled=True \
-  --config.pretrain.teacher.checkpoint=teacher_net/N2/best_checkpoint.npz \
-  --config.pretrain.teacher.config=teacher_net/N2/config2026.json \
-  --config.pretrain.teacher.loss_mode=signed_mse \
-  --config.pretrain.teacher.steps=2000 \
-  --config.pretrain.teacher.test_energy=True
+--config.pretrain.teacher.enabled=True
+--config.pretrain.teacher.checkpoint=teacher_net/CH4/150000_101158.npz
+--config.pretrain.teacher.config=teacher_net/CH4/config_101158.json
+--config.pretrain.teacher.loss_mode=l2
+--config.pretrain.teacher.sample_count=4096
+--config.pretrain.teacher.sampler_chains=1024
+--config.pretrain.teacher.batch_size=1024
+--config.pretrain.teacher.steps=10000
+--config.pretrain.teacher.burn_in=5000
+--config.pretrain.teacher.mcmc_steps=20
+--config.pretrain.teacher.learning_rate=3e-4
+--config.pretrain.teacher.test_energy=False
 ```
 
-runner 将预训练文件放在本次 VMC 结果目录的 `teacher_pretrain/`，从该目录的
-`pretrained_student.npz` 读取学生参数，再初始化 VMC walker 的波函数值和
-优化器状态。学生训练的核坐标、核顺序、核电荷、原子符号、自旋电子数及
-`dtype` 必须与 teacher 一致，不会从 teacher 覆盖；请显式设置学生的物理体系。
-启用 teacher 模式时会跳过 HF 预训练；已有 VMC checkpoint 的
-续训不会重新做 teacher 预训练。能量诊断默认关闭，打开后结果位于
-`teacher_pretrain/energy_samples.csv` 和 `energy_summary.json`。其余采样、损失、
-步数和能量诊断选项与独立脚本同名，前缀改为 `--config.pretrain.teacher.`。
-当前 teacher 预训练阶段要求单主机；同一主机上的多设备 VMC 可以在预训练后继续运行。
+teacher 按完整 |Psi|² 分布热化、采集固定构型；缓存一次轨道标签，然后
+打乱并遍历全部点，用标准 Adam 训练，不划验证集、不在训练中继续采样。
+`loss_mode` 只支持 `l2` 和 `fulldet`，定义与独立轨道脚本完全相同。
+不使用旧概率幅损失、动态混合采样、梯度裁剪或 log_scale。
+
+runner 直接把已解析的 student 配置传给共用训练函数，不通过 JSON 中转，
+不自动补全 student。先检查 teacher/student 的 problem 与 dtype 一致；
+只有重建历史 teacher 时才补全其旧配置并记录日志，不覆盖 student 的物理体系。
+
+文件保存在本次 VMC 结果目录的 `teacher_pretrain/`：包含 teacher 原始
+checkpoint/config、补全后的 teacher 配置、student 配置、固定构型及轨道标签、
+训练指标和 `pretrained_student.npz`。runner 加载学生参数，检查结构/形状后，
+用它们初始化 VMC walker 的波函数值和新的 VMC 优化器状态；不复用预训练 Adam 状态。
+启用 teacher 模式时跳过 HF 预训练；从已有 VMC checkpoint 续训时跳过 teacher 阶段。
+
+`test_energy=True` 可先按最终 student 的 |Psi|² 重新热化、采样测试能量，
+再继续 VMC；设置 `energy_samples`、`energy_burn_in` 控制诊断开销。
+teacher 预训练阶段要求单主机，同一主机多设备 VMC 可在预训练后继续运行。
+
+下面的概率幅预训练保留为独立入口，已不再由 runner 一体化调用。
 
 示例（学生配置提供网络、分子与优化设置，物理体系须与 teacher 一致）：
 
@@ -70,8 +89,8 @@ python -m vmcnet.train.pretrain_from_trained_net \
 --batch-size 512 --loss-mode scale_aligned
 ```
 
-一体化入口对应 `--config.pretrain.teacher.sampling_strategy` 和
-`--config.pretrain.teacher.fixed_sample_count`。库默认仍为 dynamic_mixed；
+以下采样策略仅属于独立概率幅预训练；一体化轨道入口始终使用固定 teacher 点。
+独立入口默认仍为 dynamic_mixed；
 `teacher_pretrain.sh` 已设为 fixed_teacher + scale_aligned，命令尾部仍可覆盖。
 固定模式忽略 student_fraction、mix_start_step、student_burn_in；CSV 中
 teacher_accept/student_accept 为 NaN，表示训练期间没有执行采样，而非数值错误。
@@ -90,8 +109,8 @@ student 求一个最佳整体乘数，再比较带符号概率幅。两个模式
 点来自 teacher 的 |psi|² 分布时，其期望为
 `integral((student - teacher)**2) / integral(teacher**2)`，消除了原幅度 MSE
 对高幅值 teacher 点的额外加权。该等价关系不适用于混入 student 样本后的分布。
-建议与 fixed_teacher 配合；一体化入口设置
-`--config.pretrain.teacher.loss_mode=relative_mse`。现有两种损失和默认值保留。
+建议与独立入口的 fixed_teacher 配合；relative_mse 不用于一体化轨道入口。
+原概率幅入口的其他损失保留。
 例如 `./teacher_pretrain.sh --loss-mode relative_mse` 会覆盖脚本中的损失设置。
 
 比值用符号和 log|psi| 差计算，并用 expm1 保持接近匹配时的精度；

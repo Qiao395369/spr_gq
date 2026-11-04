@@ -1,9 +1,11 @@
 """在固定 teacher 构型上，独立预训练 student 的完整轨道矩阵。
 
-本入口不调用 runners，不做 HF 计算或 VMC 能量优化；默认在预训练
-结束后，用最终 student 自己的分布重新热化、采样，测试局部能量。
-student 从 get_default_config() 开始，由 --config.xxx=value 覆盖；只有
-重建历史 teacher 时才补全旧配置，并由 config_compat 逐项记录补全日志。
+独立入口不做 HF 计算或 VMC 能量优化；runner 也复用同一个训练函数，
+预训练后继续 VMC。可选地在预训练结束后，用最终 student 自己的分布
+重新热化、采样，测试局部能量（独立入口默认开启，runner 按配置选择）。
+独立入口的 student 从默认配置加 --config.xxx 覆盖得到；runner 直接传入
+已经解析的 student，不重新读取或补全。只有重建历史 teacher 时才补全
+旧配置，并由 config_compat 逐项记录补全日志。
 
 teacher 为实值 ef_shrd_sym；student 可为 ef_shrd_sym、so3_l0 或 readout_mode=mlp 的 so3。
 两者返回含原生包络和 Jastrow 的完整 (K,N,N) 轨道，按序号一一监督。
@@ -232,21 +234,63 @@ def parse_args(argv=None):
                         ("proposal_std", student.vmc.std_move)):
         if getattr(args, name) is None:
             setattr(args, name, value)
+    try:
+        validate_pretrain_args(args)
+    except ValueError as error:
+        parser.error(str(error))
+    return args, student
+
+
+def validate_pretrain_args(args):
+    """独立入口与 runner 共用同一套校验，不补全或改写 student 配置。"""
+    if args.loss_mode not in ("l2", "fulldet"):
+        raise ValueError("轨道预训练 loss_mode 只支持 'l2' 或 'fulldet'；不使用概率幅损失。")
     for name in ("sample_count", "sampler_chains", "batch_size", "steps",
                  "mcmc_steps", "save_every"):
         if getattr(args, name) <= 0:
-            parser.error(f"{name} 必须为正整数。")
+            raise ValueError(f"{name} 必须为正整数。")
     if args.burn_in < 0 or not np.isfinite(args.learning_rate) or args.learning_rate <= 0:
-        parser.error("burn-in 不可为负，learning-rate 必须为有限正数。")
+        raise ValueError("burn-in 不可为负，learning-rate 必须为有限正数。")
     if not np.isfinite(args.proposal_std) or args.proposal_std <= 0:
-        parser.error("proposal-std 必须为有限正数。")
+        raise ValueError("proposal-std 必须为有限正数。")
     if args.energy_samples <= 0 or args.energy_burn_in < 0:
-        parser.error("energy-samples 必须为正，energy-burn-in 不可为负。")
+        raise ValueError("energy-samples 必须为正，energy-burn-in 不可为负。")
     if args.loss_mode == "fulldet" and min(args.sample_count, args.batch_size) < 2:
-        parser.error("fulldet 的训练集及 batch-size 都必须至少为 2。")
+        raise ValueError("fulldet 的训练集及 batch-size 都必须至少为 2。")
     if args.steps * args.batch_size < args.sample_count:
-        parser.error("当前 steps 不足以遍历全部固定点，请增加 steps。")
-    return args, student
+        raise ValueError("当前 steps 不足以遍历全部固定点，请增加 steps。")
+
+
+def validate_vmc_student(student):
+    """一体化 VMC 接入 sym 与两种 SO(3) 普通轨道结构。"""
+    gq = student.gq
+    valid = (gq.type in ("ef_shrd_sym", "so3_l0") or
+             (gq.type == "so3" and "so3_params" in gq
+              and str(getattr(gq.so3_params, "readout_mode", "equivariant")).lower() == "mlp"))
+    if student.wfn_type != "gaoqiao" or not valid:
+        raise ValueError(
+            "VMC 一体化 teacher 轨道预训练要求 wfn_type='gaoqiao'，且 student 为 "
+            "gq.type='ef_shrd_sym'、gq.type='so3_l0'，或 gq.type='so3' 且 "
+            "so3_params.readout_mode='mlp'。")
+
+
+def pretrain_from_config(student, output_dir):
+    """runner 入口：直接使用内存中的 student 和 pretrain.teacher 设置。
+
+    不把 student 写成 JSON 再解析，也不套用新默认值；两种调用方式最终
+    都进入 run_pretraining，使用相同采样、标签、损失及 Adam 更新流程。
+    """
+    validate_vmc_student(student)
+    teacher = student.pretrain.teacher
+    settings = {name: teacher[name] for name in (
+        "loss_mode", "sample_count", "sampler_chains", "batch_size", "steps",
+        "burn_in", "mcmc_steps", "proposal_std", "learning_rate", "save_every",
+        "test_energy", "energy_samples", "energy_burn_in")}
+    args = argparse.Namespace(
+        teacher_checkpoint=Path(teacher.checkpoint),
+        teacher_config=Path(teacher.config), output_dir=Path(output_dir),
+        seed=student.initial_seed, **settings)
+    return run_pretraining(args, student)
 
 
 def snapshot_inputs(args, output, teacher, student, added):
@@ -274,8 +318,9 @@ def snapshot_inputs(args, output, teacher, student, added):
         json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def main(argv=None):
-    args, student = parse_args(argv)
+def run_pretraining(args, student):
+    """共用的完整轨道预训练；不修改传入的 student 配置。"""
+    validate_pretrain_args(args)
     for path in (args.teacher_checkpoint, args.teacher_config):
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -382,6 +427,11 @@ def main(argv=None):
             fixed_positions[:chain_count], energy_key, args, output)
     print(f"Orbital pretraining complete: {output}")
     return output
+
+
+def main(argv=None):
+    args, student = parse_args(argv)
+    return run_pretraining(args, student)
 
 
 if __name__ == "__main__":

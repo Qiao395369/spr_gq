@@ -9,4 +9,5 @@ status=0
 "$python_bin" -m unittest -v gq_test.test_exchange_symmetry || status=1
 "$python_bin" -m unittest -v gq_test.test_derivatives || status=1
 "$python_bin" -m unittest -v gq_test.test_teacher_pretrain || status=1
+"$python_bin" -m unittest -v gq_test.test_runner_orbital_pretrain || status=1
 exit "$status"

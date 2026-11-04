@@ -278,6 +278,7 @@ class TeacherPretrainTest(unittest.TestCase):
     def test_runner_rejects_problem_mismatch_before_completion_or_output(self):
         student = get_default_config()
         student.pretrain.teacher.enabled = True
+        student.gq.type = "so3_l0"
         student.pretrain.teacher.config = "/teacher/config.json"
         teacher = ConfigDict({"problem": student.problem.to_dict(), "dtype": student.dtype})
         teacher.problem.ei_softening = 0.1
@@ -483,6 +484,7 @@ class TeacherPretrainTest(unittest.TestCase):
 
     def test_runner_passes_teacher_settings_and_uses_saved_student(self):
         config = get_default_config()
+        config.gq.type = "so3_l0"
         teacher = config.pretrain.teacher
         teacher.enabled = True
         teacher.checkpoint = "/teacher/model.npz"
@@ -490,21 +492,16 @@ class TeacherPretrainTest(unittest.TestCase):
         teacher.steps = 12
         teacher.test_energy = True
         saved = {"weight": np.asarray((2.0,))}
-        with patch("vmcnet.train.pretrain_from_trained_net.main",
-                   return_value=Path("/run/teacher_pretrain")) as train_main:
-            with patch.object(runners.utils.io, "reload_vmc_state",
-                              return_value=(0, None, saved, None, None)):
-                params = runners._run_teacher_pretraining(config, "/run")
+        with patch("vmcnet.train.pretrain_teacher_orbitals.pretrain_from_config",
+                   return_value=Path("/run/teacher_pretrain")) as train_orbitals, \
+             patch("vmcnet.train.pretrain_from_trained_net.main") as old_train, \
+             patch.object(runners.utils.io, "reload_vmc_state",
+                          return_value=(0, None, saved, None, None)) as reload_state:
+            params = runners._run_teacher_pretraining(config, "/run")
         self.assertIs(params, saved)
-        arguments = train_main.call_args.args[0]
-        self.assertEqual(arguments[arguments.index("--student-config") + 1],
-                         "/run/config.json")
-        self.assertEqual(arguments[arguments.index("--steps") + 1], "12")
-        self.assertIn("--test-energy", arguments)
-        self.assertEqual(arguments[arguments.index("--sampling-strategy") + 1],
-                         config.pretrain.teacher.sampling_strategy)
-        self.assertIn("--fixed-sample-count", arguments)
-        self.assertNotIn("--mix-start-step", arguments)
+        train_orbitals.assert_called_once_with(config, "/run/teacher_pretrain")
+        old_train.assert_not_called()
+        reload_state.assert_called_once_with("/run/teacher_pretrain", "pretrained_student.npz")
 
     def test_runner_checks_student_weights_before_vmc_initialization(self):
         initialized = {"weight": jnp.zeros((2, 3))}

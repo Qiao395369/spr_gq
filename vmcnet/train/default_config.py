@@ -444,25 +444,22 @@ def get_default_pretrain_config() -> Dict:
         "eps":1e-4,
         "offblock_lambda":0.0,
         "hf_coeff":1,
-        # Optional teacher -> gaoqiao student distillation before a fresh VMC run.
-        # When enabled, it replaces the Hartree--Fock pretraining stage.
+        # 新 VMC 运行前用 teacher 的完整轨道预训练，启用后替代 HF 预训练。
+        # 与独立 pretrain_teacher_orbitals 共用训练过程；所有采样点固定用于训练。
+        # 原概率幅预训练仍可通过 pretrain_from_trained_net 独立调用。
         "teacher": {
             "enabled": False,
             "checkpoint": "",
             "config": "",
-            "loss_mode": "signed_mse",  # signed_mse, scale_aligned or relative_mse
-            "sampling_strategy": "dynamic_mixed",  # dynamic_mixed or fixed_teacher
-            "fixed_sample_count": 0,  # 0 uses batch_size; all fixed samples are training data
+            "loss_mode": "l2",  # l2（逐轨道元素 MSE）或 fulldet（QR 列空间）
+            "sample_count": 4096,  # 固定构型总数；全部训练，不划分验证集。
+            "sampler_chains": 128,  # teacher 并行链数，与 Adam batch_size 分开。
             "steps": 2000,
-            "batch_size": 16,
-            "mix_start_step": -1,  # -1 uses the distillation default (steps // 4)
-            "student_fraction": 0.5,
+            "batch_size": 128,
             "burn_in": 200,
-            "student_burn_in": 100,
             "mcmc_steps": 10,
             "proposal_std": 0.25,
-            "learning_rate": 1.0e-5,
-            "gradient_clip": 1.0,
+            "learning_rate": 3.0e-4,  # 标准 Adam；与独立轨道入口默认值一致。
             "save_every": 200,
             "test_energy": False,
             "energy_samples": 16,
