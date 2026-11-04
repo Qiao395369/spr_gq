@@ -540,16 +540,19 @@ def get_default_gq_config() -> Dict:
         # mlp 不使用 A、rank、target_ls、det_bank_mode、output_projection 或 RMS 开关；
         # 总行列式数直接取 gq.ndet。层数包含输出层，设 1 就是直接线性映射。
         "readout_mode": "equivariant",
+        "readout_ls": "all",  # all 或元组字符串，如 (0,)、(0,1)；仅影响 MLP 读出。
         "readout_mlp_layers": 1,
         "readout_mlp_width": 64,
         "readout_mlp_activation": "silu",
         # SO(3) backbone
         "lmax": 2,
         "channels": 16,
-        "n_layers": 3,
+        "backbone_layout": "grouped",  # grouped：先 Conv 后 WBN；interleaved：交替。
+        "conv_layers": 3,  # 仅 grouped 使用，允许 0。
+        "interleaved_layers": 3,  # 仅 interleaved 使用，一层为 Conv + WBN。
         "n_rbf": 8,
         "cutoff": None,
-        "wbn_layers": 1,
+        "wbn_layers": 1,  # 仅 grouped 使用；与 conv_layers 不能同时为 0。
         "wbn_bottleneck": None,
         "target_ls": (0, 1, 2),  # 必须显式包含 0；仅标量可设为 (0,)
         "basis": "real",  # real、complex、complex_to_real

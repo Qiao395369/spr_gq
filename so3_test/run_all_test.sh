@@ -16,3 +16,6 @@ python -m unittest -v so3_test.test_so3_l0
 
 # 原版主干的逐电子展开 + 可选 MLP，保留置换性质并测试 VMC 接口。
 python -m unittest -v so3_test.test_mlp_readout
+
+# grouped/interleaved、按阶读出、正常 VMC 配置及导数。
+python -m unittest -v so3_test.test_backbone_layout

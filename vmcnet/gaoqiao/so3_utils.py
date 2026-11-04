@@ -15,7 +15,8 @@
 读出方式
 --------
 * ``readout_mode='equivariant'``：默认旧结构，A multiplet × 不变行列式，保留 rank。
-* ``readout_mode='mlp'``：逐电子展开所有 l 的全部角分量，共享 MLP 后生成轨道。
+* ``readout_mode='mlp'``：逐电子展开 readout_ls 所选阶数的全部角分量，
+  共享 MLP 后生成轨道；readout_ls='all'（默认）表示读取全部阶数。
   没有 A、rank 或 sector 库，总行列式数就是传入的 ndet。MLP 层数包含输出层，
   ``readout_mlp_layers=1`` 为直接线性映射。主干仍等变，轨道及波函数不再保证旋转性质。
   三种 basis 均可用；复输入保留实部和虚部，轨道及最终波函数始终为实数。
@@ -38,7 +39,9 @@
 
 from __future__ import annotations
 
+import ast
 import dataclasses
+import logging
 import functools
 import math
 from typing import Dict, Mapping, Sequence, Tuple
@@ -62,16 +65,21 @@ class SO3Config:
     2C 个实 channel，随后使用实数读出层和实数行列式。
     ``target_ls=(0,)`` 只为 l=0 构造行列式和最终 multiplet；若
     ``lmax>0``，主干仍会计算高阶隐藏特征，轨道头可读取其不变量。
+    ``backbone_layout="grouped"``：conv_layers 次 Conv 后接 wbn_layers 次 WBN。
+    ``interleaved``：interleaved_layers 组 Conv+WBN，忽略前两个层数。
+    ``readout_ls="all"`` 读取全部阶数；指定元组只限制 MLP 读出，不限制主干。
     ``regularize_angular_origin=True`` 让高阶边角向特征在粒子重合处
     按 r^l 衰减；默认 False 保持旧 checkpoint 的模型定义。
     """
 
     lmax: int = 2
     channels: int = 16
-    n_layers: int = 3
+    backbone_layout: str = "grouped"
+    conv_layers: int = 3  # 仅 grouped 使用。
+    interleaved_layers: int = 3  # 仅 interleaved 使用；一层为 Conv + WBN。
     n_rbf: int = 8
     cutoff: float | None = None
-    wbn_layers: int = 1
+    wbn_layers: int = 1  # 仅 grouped 使用。
     wbn_bottleneck: int | None = None
     target_ls: Tuple[int, ...] = (0, 1, 2)
     init_l1: bool = True
@@ -91,9 +99,72 @@ class SO3Config:
     regularize_angular_origin: bool = False
     # 默认值保留旧模型与 checkpoint；MLP 模式忽略 det_rank/target_ls 等旧读出配置。
     readout_mode: str = "equivariant"
+    readout_ls: str | Tuple[int, ...] = "all"  # 仅限制 MLP 展开阶数，不限制主干。
     readout_mlp_layers: int = 1  # 线性层总数，含输出层；1 表示没有隐藏层。
     readout_mlp_width: int = 64  # 仅当 layers>1 时决定隐藏层宽度。
     readout_mlp_activation: str = "silu"
+
+
+def normalize_so3_options(options: Mapping) -> dict:
+    """迁移旧 dict/JSON 中的字段名；不补全配置、不修改原对象。
+
+    旧 n_layers 表示 Conv 数量，改名为 conv_layers 并记录警告。
+    两者同时存在但数值不一致时拒绝加载，避免静默改变网络。
+    """
+    options = dict(options)
+    if "n_layers" in options:
+        old = options.pop("n_layers")
+        if "conv_layers" in options and options["conv_layers"] != old:
+            raise ValueError("旧 n_layers 与 conv_layers 冲突，请明确保留 conv_layers。")
+        options["conv_layers"] = old
+        logging.warning("SO(3) 字段重命名：n_layers=%s -> conv_layers=%s；请更新旧配置。", old, old)
+    return options
+
+
+def backbone_layer_counts(config: SO3Config) -> Tuple[int, int]:
+    """返回有效的 (Conv数,WBN数)，闲置模式的层数不参与校验或计算。"""
+    layout = str(config.backbone_layout).lower()
+    if layout == "grouped":
+        counts = (config.conv_layers, config.wbn_layers)
+        if any(isinstance(n, bool) or not isinstance(n, int) or n < 0 for n in counts):
+            raise ValueError("grouped 的 conv_layers、wbn_layers 必须为非负整数。")
+        if sum(counts) == 0:
+            raise ValueError("grouped 的 conv_layers、wbn_layers 不能同时为 0。")
+        return counts
+    if layout == "interleaved":
+        n = config.interleaved_layers
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError("interleaved_layers 必须为正整数；一层为 Conv + WBN。")
+        return n, n
+    raise ValueError("backbone_layout 只支持 'grouped' 或 'interleaved'。")
+
+
+def readout_sectors(config: SO3Config) -> Tuple[int, ...]:
+    """解析 all 或指定阶数，统一升序；仅限制读出，不裁剪隐藏表示。
+
+    flags 的默认值 all 为字符串，所以命令行的 '(0,1)' 也先作为字符串
+    接收，再用 literal_eval 安全解析；Python 接口可直接传 tuple/list。
+    空序列、重复、非整数和越界阶数均报错，不静默修改实验设置。
+    """
+    if config.lmax < 0:
+        raise ValueError("lmax 必须非负。")
+    value = config.readout_ls
+    if isinstance(value, str):
+        if value.strip().lower() == "all":
+            return tuple(range(config.lmax + 1))
+        try:
+            value = ast.literal_eval(value)
+        except (ValueError, SyntaxError) as error:
+            raise ValueError("readout_ls 要求 'all' 或整数元组，如 '(0,)'、'(0,1)'。") from error
+    if not isinstance(value, (tuple, list)) or not value:
+        raise ValueError("readout_ls 要求 'all' 或非空整数元组，如 (0,)。")
+    if any(isinstance(l, bool) or not isinstance(l, int) for l in value):
+        raise ValueError("readout_ls 的阶数必须为整数。")
+    if len(set(value)) != len(value):
+        raise ValueError("readout_ls 不能包含重复阶数。")
+    if any(l < 0 or l > config.lmax for l in value):
+        raise ValueError(f"readout_ls 的阶数必须在 0..{config.lmax} 内。")
+    return tuple(sorted(value))
 
 
 def readout_mode(config: SO3Config) -> str:
@@ -102,6 +173,7 @@ def readout_mode(config: SO3Config) -> str:
     if mode not in ("equivariant", "mlp"):
         raise ValueError("readout_mode 只支持 'equivariant' 或 'mlp'。")
     if mode == "mlp":
+        readout_sectors(config)
         if (not isinstance(config.readout_mlp_layers, int)
                 or config.readout_mlp_layers < 1):
             raise ValueError("readout_mlp_layers 必须为正整数，包含输出线性层。")
@@ -503,9 +575,10 @@ def _init_real_so3_params(key, type_dim: int, config: SO3Config):
         params["init_l1_rbf"] = _randn(k2, (C, config.n_rbf),
                                         1 / math.sqrt(config.n_rbf), dtype)
 
+    nconv, nwbn = backbone_layer_counts(config)
     paths = admissible_paths(config.lmax)
     conv = []
-    for _ in range(config.n_layers):
+    for _ in range(nconv):
         layer = {"self": {}, "paths": {}}
         for l in range(config.lmax + 1):
             key, k = jax.random.split(key)
@@ -518,7 +591,7 @@ def _init_real_so3_params(key, type_dim: int, config: SO3Config):
     params["conv_layers"] = tuple(conv)
 
     blocks = []
-    for _ in range(config.wbn_layers):
+    for _ in range(nwbn):
         block = {"self": {}, "paths": {}}
         for l in range(config.lmax + 1):
             key, k = jax.random.split(key)
@@ -657,10 +730,18 @@ def apply_so3_network(params, positions: Array, type_features: Array, config: SO
     rbf, Y = _edge_data(positions, config)
     CG = _cg_table(config.lmax, basis, feature_dtype(config))
     h = _initial_features(params, type_features, rbf, Y, config)
-    for layer in params["conv_layers"]:
-        h = _convolution(h, rbf, Y, CG, layer, config)
-    for block in params["wbn"]:
-        h = _bilinear(h, CG, block, config)
+    nconv, nwbn = backbone_layer_counts(config)
+    if len(params["conv_layers"]) != nconv or len(params["wbn"]) != nwbn:
+        raise ValueError("主干参数层数与当前配置不符，请重新初始化网络。")
+    if str(config.backbone_layout).lower() == "interleaved":
+        for layer, block in zip(params["conv_layers"], params["wbn"]):
+            h = _convolution(h, rbf, Y, CG, layer, config)
+            h = _bilinear(h, CG, block, config)
+    else:
+        for layer in params["conv_layers"]:
+            h = _convolution(h, rbf, Y, CG, layer, config)
+        for block in params["wbn"]:
+            h = _bilinear(h, CG, block, config)
     if mode == "complex_to_real":
         y = {}
         for l, values in h.items():
@@ -1167,20 +1248,21 @@ def rank_determinant_sums(det_signs, det_logabs, det_params, sectors):
 # 可选的无旋转约束读出：保留原主干，逐电子 concat 后直接生成普通轨道。
 # ---------------------------------------------------------------------------
 def flat_feature_dim(config: SO3Config) -> int:
-    """每个粒子的全部角分量数；复输入把实/虚部都留下，不丢弃信息。"""
+    """所选阶数的角分量总数；复输入同时保留实部、虚部。"""
     factor = 1 if _basis(config) == "real" else 2
-    return factor * int(config.channels) * (int(config.lmax) + 1) ** 2
+    return factor * int(config.channels) * sum(2 * l + 1 for l in readout_sectors(config))
 
 
 def flatten_particle_features(y: Mapping[int, Array], config: SO3Config) -> Array:
     """(N,C,2l+1) -> (N,F)，只展开 channel/角分量，绝不展开粒子轴。
 
-    按 l=0,...,lmax 拼接；每阶内部按 channel 再按 q/m 顺序展开。
+    按 readout_ls 所选阶数升序拼接；每阶内按 channel 再按 q/m 顺序展开。
+    all 表示 0,...,lmax；未选的阶仍完整参与主干，只是不直接进入轨道头。
     complex 模式每阶依次拼实部、虚部；complex_to_real 的 y 已是 2C
     个实通道，直接展开即可。这个向量不是旋转不变量，正是本消融的输入。
     """
     parts = []
-    for l in range(config.lmax + 1):
+    for l in readout_sectors(config):
         values = jnp.asarray(y[l])
         flat = values.reshape((values.shape[0], -1))
         parts.append(jnp.real(flat))
@@ -1206,7 +1288,8 @@ def init_mlp_wavefunction_params(key, type_dim: int, nspins: Sequence[int],
     """初始化普通轨道结构，没有 A、alpha、rank 或按 l 分类的行列式。
 
     层数包含最后的轨道输出层：layers=1 时 hidden=()，每个自旋组直接
-    使用 w:(C*(lmax+1)^2, ndet*Ne)。自旋组内所有电子共享此矩阵；
+    使用 w:(F, ndet*Ne)，实基 F=C*sum_{l in readout_ls}(2l+1)。
+    自旋组内所有电子共享此矩阵；
     layers>1 时先共享 layers-1 个带偏置的非线性隐藏层，再作轨道线性映射。
     输出层是否带偏置由 include_bias 决定，项目构建入口与原轨道头一致不带。
     """

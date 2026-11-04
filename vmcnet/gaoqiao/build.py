@@ -32,10 +32,18 @@ def _make_so3_config(
     elif isinstance(so3_params, so3_utils.SO3Config):
         config = so3_params
     elif isinstance(so3_params, dict):
-        config = so3_utils.SO3Config(**so3_params)
+        config = so3_utils.SO3Config(**so3_utils.normalize_so3_options(so3_params))
     else:
         raise TypeError("so3_params must be None, dict, or so3_utils.SO3Config")
-    return config if dtype is None else dataclasses.replace(config, float_dtype=dtype)
+    if dtype is not None:
+        config = dataclasses.replace(config, float_dtype=dtype)
+    nconv, nwbn = so3_utils.backbone_layer_counts(config)
+    logging.info("SO(3) 有效主干：layout=%s, Conv=%s, WBN=%s", config.backbone_layout, nconv, nwbn)
+    if so3_utils.readout_mode(config) == "mlp":
+        logging.info("SO(3) MLP 读出：ls=%s, input_dim=%s, layers=%s",
+                     so3_utils.readout_sectors(config), so3_utils.flat_feature_dim(config),
+                     config.readout_mlp_layers)
+    return config
 
 
 def build_network(
@@ -427,7 +435,7 @@ def build_network(
 # so3_params = {
 #     "lmax": 2,
 #     "channels": 16,
-#     "n_layers": 3,
+#     "conv_layers": 3,
 #     "n_rbf": 8,
 #     "cutoff": None,
 #     "wbn_layers": 1,

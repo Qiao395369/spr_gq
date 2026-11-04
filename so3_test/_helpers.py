@@ -145,7 +145,7 @@ def backbone_rotation_case(basis: str, regularize_angular_origin=False):
     """
     config = so3_utils.SO3Config(
         basis=basis, lmax=2, target_ls=(0,), channels=4,
-        n_layers=1, n_rbf=4, wbn_layers=1, det_rank=2,
+        conv_layers=1, n_rbf=4, wbn_layers=1, det_rank=2,
         float_dtype=jnp.float64,
         regularize_angular_origin=regularize_angular_origin,
     )
@@ -227,7 +227,7 @@ def wavefunction_case(basis: str, det_bank_mode: str = "shared",
         gq_type="so3", dp_type="full", jastrow_type="null",
         so3_params=dict(
             basis=basis, lmax=2, target_ls=target_ls, channels=4,
-            n_layers=1, n_rbf=4, wbn_layers=1, det_rank=2,
+            conv_layers=1, n_rbf=4, wbn_layers=1, det_rank=2,
             det_bank_mode=det_bank_mode, use_envelope=True,
             use_kato_jastrow=True,
             regularize_angular_origin=regularize_angular_origin,

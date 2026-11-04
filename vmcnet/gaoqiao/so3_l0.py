@@ -60,6 +60,8 @@ def _common_config(config: SO3L0Config) -> so3_utils.SO3Config:
         raise ValueError("so3_l0.wbn_bottleneck 必须为正或 None。")
     fields = {field.name: getattr(config, field.name)
               for field in dataclasses.fields(config)}
+    # so3_l0 仍保留自己的 n_layers；仅适配共享工具的新字段名。
+    fields["conv_layers"] = fields.pop("n_layers")
     fields["basis"] = str(config.basis).lower()
     fields.update(target_ls=(0,), det_rank=1, wbn_layers=config.n_layers,
                   use_invariant_orbital_features=False)

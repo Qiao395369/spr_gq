@@ -76,7 +76,7 @@ ARGS=(
   --config.gq.so3_params.lmax=2                        # 主干保留 l=0、1、2 阶隐藏特征。
   '--config.gq.so3_params.target_ls=(0,)'             # 最终仅构造 l=0 sector；引号保护括号不被 shell 解析。
   --config.gq.so3_params.channels=8                   # 每个 l 阶的 channel 数。
-  --config.gq.so3_params.n_layers=2                   # SO(3) 消息传递层数。
+  --config.gq.so3_params.conv_layers=2                   # SO(3) 消息传递层数。
   --config.gq.so3_params.n_rbf=8                      # 边距离的径向基函数数目。
   --config.gq.so3_params.wbn_layers=1                 # WBN 张量积更新块数。
   --config.gq.so3_params.init_l1=True                 # 初始化 l=1 特征。

@@ -274,38 +274,11 @@ def _get_gaoqiao_model(
         }
         so3_params = None
         if config_gq.type == "so3":
-            p = config_gq.so3_params
-            so3_params = {
-                "readout_mode": getattr(p, "readout_mode", "equivariant"),
-                "readout_mlp_layers": getattr(p, "readout_mlp_layers", 1),
-                "readout_mlp_width": getattr(p, "readout_mlp_width", 64),
-                "readout_mlp_activation": getattr(p, "readout_mlp_activation", "silu"),
-                "lmax": p.lmax,
-                "channels": p.channels,
-                "n_layers": p.n_layers,
-                "n_rbf": p.n_rbf,
-                "cutoff": p.cutoff,
-                "wbn_layers": p.wbn_layers,
-                "wbn_bottleneck": p.wbn_bottleneck,
-                "target_ls": tuple(p.target_ls),
-                "basis": getattr(p, "basis", "real"),
-                "init_l1": p.init_l1,
-                "regularize_angular_origin": getattr(p, "regularize_angular_origin", False),
-                "eps": p.eps,
-                "det_rank": p.det_rank,
-                "det_bank_mode": p.det_bank_mode,
-                "use_invariant_orbital_features": p.use_invariant_orbital_features,
-                "output_projection": p.output_projection,
-                "use_envelope": p.use_envelope,
-                "envelope_sigma_init": p.envelope_sigma_init,
-                "envelope_sigma_floor": p.envelope_sigma_floor,
-                "envelope_pi_init": p.envelope_pi_init,
-                "use_kato_jastrow": p.use_kato_jastrow,
-                "jastrow_b_init": p.jastrow_b_init,
-            }
+            # 直接传递结构参数，旧字段名由 build 迁移；不补全 student/reload。
+            so3_params = config_gq.so3_params.to_dict()
         if (config_gq.type == "so3"
-                and str(so3_params["readout_mode"]).lower() == "equivariant"
-                and str(so3_params["basis"]).lower() == "complex"):
+                and str(so3_params.get("readout_mode", "equivariant")).lower() == "equivariant"
+                and str(so3_params.get("basis", "real")).lower() == "complex"):
             raise ValueError(
                 "当前 VMC 训练路径只向动能与优化器传递 log|psi|，会丢失复波函数的相位。"
                 "复基 SO(3) 可通过 build_network 进行前向求值；训练请先选 "

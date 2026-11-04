@@ -136,8 +136,10 @@ class RunnerOrbitalPretrainTest(unittest.TestCase):
                     student = ConfigDict(teacher.to_dict())
                     student.gq.type = name
                     for config in (student.gq.so3_l0, student.gq.so3_params):
-                        config.channels, config.lmax, config.n_layers, config.n_rbf = 2, 1, 1, 2
+                        config.channels, config.lmax, config.n_rbf = 2, 1, 2
                         config.regularize_angular_origin = True
+                    student.gq.so3_l0.n_layers = 1
+                    student.gq.so3_params.conv_layers = 1
                     student.gq.so3_params.readout_mode = "mlp"
                     student.gq.so3_params.wbn_layers = 1
                     settings = student.pretrain.teacher

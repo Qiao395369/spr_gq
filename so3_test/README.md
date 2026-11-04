@@ -80,3 +80,47 @@ Kato Jastrow 以 exp(J/Ne) 乘入轨道，保证轨道监督与波函数完全�
 `test_mlp_readout.py` 检查展开顺序、直接线性映射、MLP 层数、三个 basis、
 Jastrow 只乘一次、ndet 数目、忽略旧读出参数、平移/交换性质、主干旋转规律、
 轨道的方向敏感性、参数梯度与坐标二阶导数，以及 Adam/尺度保存/VMC 接入。
+
+
+## 不做预训练的主干顺序与读出消融
+
+原版 so3 增加 `backbone_layout`：
+
+- `grouped`（默认）：`conv_layers` 次 Conv 后接 `wbn_layers` 次 WBN。
+  两者允许为 0，但不能同时为 0；忽略 `interleaved_layers`。
+- `interleaved`：`interleaved_layers` 组 Conv → WBN，至少一组；
+  不使用 `conv_layers` 和 `wbn_layers`，也不创建它们指定的闲置模块。
+
+`readout_mode=mlp` 保留；`readout_ls=all`（默认）读取全部阶数。
+`readout_ls='(0,)'`、`'(0,1)'`、`'(0,2)'` 等只限制最终展开的阶数，
+主干仍计算 0..lmax。只读零阶保证轨道旋转不变；直接读高阶分量一般不保证。
+非空、无重复、整数且在 0..lmax 内才合法，展开顺序统一为阶数升序。
+命令行的元组写法以字符串接收后安全解析；Python 接口也支持 tuple/list。
+实基的轨道输入维数为 C*sum(2*l+1)，复主干仍完整保留实部/虚部。
+`readout_mlp_layers=1` 继续表示直接线性轨道头，没有隐藏层。
+
+交替主干只读零阶、直接运行 VMC 的参数片段：
+
+```bash
+--config.gq.type=so3
+--config.gq.so3_params.backbone_layout=interleaved
+--config.gq.so3_params.interleaved_layers=3
+--config.gq.so3_params.readout_mode=mlp
+'--config.gq.so3_params.readout_ls=(0,)'
+--config.gq.so3_params.readout_mlp_layers=1
+--config.pretrain.iterations=0
+--config.pretrain.teacher.enabled=False
+```
+
+比较先 Conv 后 WBN 时，改为 `backbone_layout=grouped`，设置
+`conv_layers=3,wbn_layers=3`，与上面的交替结构具有相同模块数。
+比较读出时保持主干不变，只把 readout_ls 改成 `(0,1)` 或 `all`。
+默认 grouped + all 保留原计算结构；参数树中的 conv_layers/wbn 名称未改。
+旧 JSON/dict 中的 n_layers 在 build 入口显式改名为 conv_layers 并输出警告；
+两者数值冲突时报错。这只是字段名迁移，不补全或改写 student/reload 配置。
+新的命令行和直接 SO3Config 调用请使用 conv_layers。
+独立 so3_l0 仍使用原来的 n_layers，网络结构不变。
+
+`test_backbone_layout.py` 验证模块实际执行顺序、相同模块数的初始化一致性、
+闲置层数不生效、六组布局/读出组合、命令行到 runner 的传递、三种基下的
+主干旋转规律、零阶轨道不变性、交换反对称性、VMC 导数与旧字段名迁移。

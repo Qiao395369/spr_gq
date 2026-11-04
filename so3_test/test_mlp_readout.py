@@ -34,7 +34,7 @@ class MLPReadoutTest(unittest.TestCase):
         cls.types = dp.ManyElectronSystem(cls.charges, cls.spins, "full").get_part_features()
         cls.config = so3_utils.SO3Config(
             readout_mode="mlp", readout_mlp_layers=1,
-            channels=3, lmax=2, n_layers=1, n_rbf=2, wbn_layers=1,
+            channels=3, lmax=2, conv_layers=1, n_rbf=2, wbn_layers=1,
             regularize_angular_origin=True, float_dtype=jnp.float64)
         cls.params, net, dist, orb, _ = so3_utils.make_mlp_network(
             jax.random.PRNGKey(73), cls.charges, cls.spins, 2, cls.types, cls.config)
@@ -179,7 +179,7 @@ class MLPReadoutTest(unittest.TestCase):
         student.gq.type = "so3"
         cfg = student.gq.so3_params
         cfg.readout_mode, cfg.basis = "mlp", "complex"
-        cfg.channels, cfg.lmax, cfg.n_layers, cfg.n_rbf, cfg.wbn_layers = 2, 1, 1, 2, 1
+        cfg.channels, cfg.lmax, cfg.conv_layers, cfg.n_rbf, cfg.wbn_layers = 2, 1, 1, 2, 1
         cfg.readout_mlp_layers, cfg.readout_mlp_width = 2, 4
         cfg.regularize_angular_origin = True
         # rank=0 证明新模式没有借用旧 rank；RHF 被忽略，尺度必须落在 orbital。
