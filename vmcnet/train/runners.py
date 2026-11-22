@@ -827,6 +827,12 @@ def _setup_vmc(
             clipping_fn,
             nan_safe=config.vmc.nan_safe,
         )
+    optimizer_statistics = energy_and_statistics_fn
+    if config.vmc.get("diagnostics_enabled", False):
+        from vmcnet.train.vmc_diagnostics import EnergyCapture
+        capture = EnergyCapture(config.vmc, apply_pmap)
+        optimizer_statistics = capture.statistics(local_energy_fn, clipping_fn)
+
     data_down_sample=None
     (   get_grad_and_E,
         update_param_fn,
@@ -834,7 +840,7 @@ def _setup_vmc(
         key,
     ) = updates.parse_optimizer_config.initialize_optimizer(
         log_psi_apply,
-        energy_and_statistics_fn,
+        optimizer_statistics,
         energy_data_val_and_grad,
         det_fn_novmap,
         det_fn_vmap,
@@ -847,6 +853,11 @@ def _setup_vmc(
         apply_pmap=apply_pmap,
 
     )
+
+    if config.vmc.get("diagnostics_enabled", False):
+        # Host wrapper belongs to this run, including when the JIT callable is shared.
+        get_grad_and_E = functools.partial(get_grad_and_E)
+        get_grad_and_E.diagnostic_capture = capture
 
     return (
         log_psi_apply_vmap_two_dim,
@@ -1323,6 +1334,19 @@ def run_molecule() -> None:
             )
 
 
+    if config.vmc.get("diagnostics_enabled", False):
+        from vmcnet.train.vmc_diagnostics import wrap_training_update
+        if down_sample_num:
+            raise ValueError("Diagnostics require down_sample_num=0, including reload overrides.")
+        try:
+            update_param_fn = wrap_training_update(
+                update_param_fn, get_grad_and_E.diagnostic_capture, config, logdir,
+                reload_at_epoch if reload_from_checkpoint else start_epoch,
+                log_psi_apply_novmap, ion_charges, nspins, apply_pmap)
+        except OSError:
+            get_grad_and_E.diagnostic_capture.enabled = False
+            logging.exception("Could not create diagnostics directory; training continues.")
+
     params, optimizer_state, data, key, nans_detected = _burn_and_run_vmc(
         config=config,
         logdir=logdir,
@@ -1373,8 +1397,18 @@ def run_molecule() -> None:
     )
     optimizer_sxtate = None
 
+    eval_seed = config.eval.get("seed", None)
+    if eval_seed is not None:
+        logging.info("Starting fresh evaluation sampling with seed %s", eval_seed)
+        key = jax.random.PRNGKey(eval_seed)
+        if apply_pmap:
+            # _make_new_data_for_eval extracts the first key before initialization
+            # and then splits the advanced key across devices itself.
+            key = utils.distribute.replicate_all_local_devices(key)
+
     eval_and_vmc_nchains_match = config.vmc.nchains == config.eval.nchains
-    if not config.eval.use_data_from_training or not eval_and_vmc_nchains_match:
+    if (eval_seed is not None or not config.eval.use_data_from_training
+            or not eval_and_vmc_nchains_match):
         logging.info("creating new data ...")
         key, data = _make_new_data_for_eval(
             config,

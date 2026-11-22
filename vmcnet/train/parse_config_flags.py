@@ -6,7 +6,7 @@ from typing import Tuple
 
 import jax
 from absl import flags
-from ml_collections import ConfigDict
+from ml_collections import ConfigDict, FieldReference
 from ml_collections.config_flags import config_flags
 
 from ..utils.io import load_config_dict
@@ -19,7 +19,14 @@ def _get_config_from_reload(
     reloaded_config = load_config_dict(
         reload_config.logdir, reload_config.config_relative_file_path
     )
+    if "diagnostics_enabled" not in reloaded_config.vmc:
+        reloaded_config.vmc.diagnostics_enabled = False
+    if "diagnostics_dense_range" not in reloaded_config.vmc:
+        reloaded_config.vmc.diagnostics_dense_range = ""
     reloaded_config.logdir = reloaded_config.base_logdir
+    # Older checkpoints have no evaluation seed; add a typed optional field for CLI overrides.
+    if reloaded_config.eval.get("seed") is None:
+        reloaded_config.eval.seed = FieldReference(None, field_type=int)
     config_flags.DEFINE_config_dict(
         "config", reloaded_config, lock_config=True, flag_values=flag_values
     )

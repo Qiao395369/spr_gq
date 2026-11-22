@@ -78,6 +78,7 @@ class SO3Config:
     conv_layers: int = 3  # 仅 grouped 使用。
     interleaved_layers: int = 3  # 仅 interleaved 使用；一层为 Conv + WBN。
     n_rbf: int = 8
+    radial_power: int = 1  # exp(-beta*r**p)，只允许 1 或 2；beta 数值不变。
     cutoff: float | None = None
     wbn_layers: int = 1  # 仅 grouped 使用。
     wbn_bottleneck: int | None = None
@@ -289,16 +290,29 @@ def cutoff_envelope(r: Array, cutoff: float | None) -> Array:
     return jnp.where(r < c, .5 * (1 + jnp.cos(jnp.pi * r / c)), 0.)
 
 
-def radial_basis(r: Array, n_rbf: int, cutoff: float | None) -> Array:
-    """多个长度尺度的 exp(-beta*r)，返回 (...,n_rbf)。
-    r:(np,np)-->return:(np,np,n_rbf)
+def _validate_radial_power(radial_power: int) -> None:
+    if (isinstance(radial_power, bool) or not isinstance(radial_power, int)
+            or radial_power not in (1, 2)):
+        raise ValueError("radial_power 必须为整数 1 或 2。")
+
+
+def radial_basis(r: Array, n_rbf: int, cutoff: float | None,
+                 radial_power: int = 1) -> Array:
+    """径向基 exp(-beta*r**p) × cutoff，返回 (...,n_rbf)。
+
+    p=1 保留原指数基，p=2 使用高斯基。beta 始终是 0.35..4 的固定
+    对数间隔数值，不随 p 平方；两种模式的衰减长度因此不同。
+    cutoff 仍使用实际距离 r；此选项不修改角向正则化、核包络或 Jastrow。
     """
+    _validate_radial_power(radial_power)
     if n_rbf <= 0:
         raise ValueError("n_rbf 必须为正。")
     betas = jnp.exp(jnp.linspace(jnp.log(jnp.asarray(.35, r.dtype)),
                                    jnp.log(jnp.asarray(4., r.dtype)), n_rbf,
                                    dtype=r.dtype))
-    return jnp.exp(-r[..., None] * betas) * cutoff_envelope(r, cutoff)[..., None]
+    exponent_distance = r if radial_power == 1 else r * r
+    return (jnp.exp(-exponent_distance[..., None] * betas)
+            * cutoff_envelope(r, cutoff)[..., None])
 
 
 @functools.lru_cache(maxsize=None)
@@ -556,6 +570,7 @@ def _randn(key, shape, scale, dtype) -> Array:
 
 def _init_real_so3_params(key, type_dim: int, config: SO3Config):
     """构造共享参数树；只混 channel，不混同阶表示的角分量。"""
+    _validate_radial_power(config.radial_power)
     dtype = config_dtype(config)
     C = int(config.channels)
     B = int(config.wbn_bottleneck or C)
@@ -644,7 +659,7 @@ def _edge_data(positions: Array, config: SO3Config):
     即正则固体球谐；远处乘子有界，不会无限放大高阶消息。
     """
     _, dist, unit, nonself = pair_geometry(positions, config.eps)
-    rbf = radial_basis(dist, config.n_rbf, config.cutoff)
+    rbf = radial_basis(dist, config.n_rbf, config.cutoff, config.radial_power)
     rbf = rbf * nonself[..., None]  # 排除 i=j 自边。
     Y = all_spherical_harmonics(config.lmax, unit, basis=_backbone_basis(config))
     if config.regularize_angular_origin:

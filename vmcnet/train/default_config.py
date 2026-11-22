@@ -342,6 +342,8 @@ def get_default_vmc_config() -> Dict:
         "nhistory_max": 200,
         "record_amplitudes": False,
         "record_param_l1_norm": False,
+        "diagnostics_enabled": False,
+        "diagnostics_dense_range": "",
         "clip_threshold": 5.0,
         "clip_center": "mean",  # mean or median
         "nan_safe": True,
@@ -522,6 +524,7 @@ def get_default_gq_config() -> Dict:
             "channels": 16,
             "n_layers": 3,
             "n_rbf": 8,
+            "radial_power": 1,  # 1: exp(-beta*r)；2: exp(-beta*r²)，beta 数值不变。
             "cutoff": None,
             "wbn_bottleneck": None,
             "basis": "real",  # 复主干模式最终也读出实标量轨道。
@@ -551,6 +554,7 @@ def get_default_gq_config() -> Dict:
         "conv_layers": 3,  # 仅 grouped 使用，允许 0。
         "interleaved_layers": 3,  # 仅 interleaved 使用，一层为 Conv + WBN。
         "n_rbf": 8,
+        "radial_power": 1,  # 1: exp(-beta*r)；2: exp(-beta*r²)，beta 数值不变。
         "cutoff": None,
         "wbn_layers": 1,  # 仅 grouped 使用；与 conv_layers 不能同时为 0。
         "wbn_bottleneck": None,
@@ -590,6 +594,8 @@ def get_default_gq_config() -> Dict:
 def get_default_eval_config() -> Dict:
     """Get a default evaluation configuration."""
     eval_config = {
+        # None preserves the incoming RNG state; an integer starts fresh evaluation sampling.
+        "seed": FieldReference(None, field_type=int),
         "nchains": 1000,
         "nburn": 5000,
         "nepochs": 20000,

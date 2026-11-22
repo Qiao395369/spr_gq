@@ -35,6 +35,7 @@ class SO3L0Config:
     channels: int = 16
     n_layers: int = 3
     n_rbf: int = 8
+    radial_power: int = 1  # exp(-beta*r**p)，只允许 1 或 2；beta 数值不变。
     cutoff: float | None = None
     wbn_bottleneck: int | None = None
     basis: str = "real"
