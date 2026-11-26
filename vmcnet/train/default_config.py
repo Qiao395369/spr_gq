@@ -542,7 +542,9 @@ def get_default_gq_config() -> Dict:
         # equivariant：旧 A × 不变行列式结构；mlp：所有角分量逐电子展开。
         # mlp 不使用 A、rank、target_ls、det_bank_mode、output_projection 或 RMS 开关；
         # 总行列式数直接取 gq.ndet。层数包含输出层，设 1 就是直接线性映射。
-        "readout_mode": "equivariant",
+        "readout_mode": "equivariant", #[mlp,equivariant,angular_column]
+        "target_ls": (0, 1, 2),  # 必须显式包含 0；仅标量可设为 (0,)
+        "output_ls": (0,),  # angular_column 专用，每阶 ndet 个行列式，取 M=0 后等权相加。
         "readout_ls": "all",  # all 或元组字符串，如 (0,)、(0,1)；仅影响 MLP 读出。
         "readout_mlp_layers": 1,
         "readout_mlp_width": 64,
@@ -558,7 +560,6 @@ def get_default_gq_config() -> Dict:
         "cutoff": None,
         "wbn_layers": 1,  # 仅 grouped 使用；与 conv_layers 不能同时为 0。
         "wbn_bottleneck": None,
-        "target_ls": (0, 1, 2),  # 必须显式包含 0；仅标量可设为 (0,)
         "basis": "real",  # real、complex、complex_to_real
         "init_l1": True,
         # 新实验可开启：使 l>0 边角向特征在粒子重合处趋于零。

@@ -83,7 +83,7 @@ def validate_configs(teacher: Any, student: Any) -> Molecule:
         raise ValueError("带符号实波函数损失要求 do_complex=False。")
     if (student.gq.type == "so3"
             and str(getattr(student.gq.so3_params, "readout_mode", "equivariant")).lower()
-            == "equivariant"
+            in ("equivariant", "angular_column")
             and str(student.gq.so3_params.basis).lower() == "complex"):
         raise ValueError("当前预训练要求实值 SO(3) 输出；请用 real 或 complex_to_real。")
 

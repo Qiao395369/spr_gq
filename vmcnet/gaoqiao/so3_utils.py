@@ -15,6 +15,8 @@
 读出方式
 --------
 * ``readout_mode='equivariant'``：默认旧结构，A multiplet × 不变行列式，保留 rank。
+* ``readout_mode='angular_column'``：output_ls 指定参与求和的 L，每阶有 ndet 个完整行列式。
+  仅读该阶的逐电子特征，末列取 M=0，各阶振幅带符号相加，系数固定为 1。
 * ``readout_mode='mlp'``：逐电子展开 readout_ls 所选阶数的全部角分量，
   共享 MLP 后生成轨道；readout_ls='all'（默认）表示读取全部阶数。
   没有 A、rank 或 sector 库，总行列式数就是传入的 ndet。MLP 层数包含输出层，
@@ -104,6 +106,7 @@ class SO3Config:
     readout_mlp_layers: int = 1  # 线性层总数，含输出层；1 表示没有隐藏层。
     readout_mlp_width: int = 64  # 仅当 layers>1 时决定隐藏层宽度。
     readout_mlp_activation: str = "silu"
+    output_ls: Tuple[int, ...] = (0,)  # 仅 angular_column，允许单独的非零阶。
 
 
 def normalize_so3_options(options: Mapping) -> dict:
@@ -147,32 +150,41 @@ def readout_sectors(config: SO3Config) -> Tuple[int, ...]:
     接收，再用 literal_eval 安全解析；Python 接口可直接传 tuple/list。
     空序列、重复、非整数和越界阶数均报错，不静默修改实验设置。
     """
-    if config.lmax < 0:
+    return _parse_sectors(config.readout_ls, config.lmax, "readout_ls")
+
+
+def column_sectors(config: SO3Config) -> Tuple[int, ...]:
+    return _parse_sectors(config.output_ls, config.lmax, "output_ls")
+
+
+def _parse_sectors(value, lmax, field):
+    if lmax < 0:
         raise ValueError("lmax 必须非负。")
-    value = config.readout_ls
     if isinstance(value, str):
         if value.strip().lower() == "all":
-            return tuple(range(config.lmax + 1))
+            return tuple(range(lmax + 1))
         try:
             value = ast.literal_eval(value)
         except (ValueError, SyntaxError) as error:
-            raise ValueError("readout_ls 要求 'all' 或整数元组，如 '(0,)'、'(0,1)'。") from error
+            raise ValueError(f"{field} 要求 'all' 或整数元组，如 '(0,)'、'(0,1)'。") from error
     if not isinstance(value, (tuple, list)) or not value:
-        raise ValueError("readout_ls 要求 'all' 或非空整数元组，如 (0,)。")
+        raise ValueError(f"{field} 要求 'all' 或非空整数元组，如 (0,)。")
     if any(isinstance(l, bool) or not isinstance(l, int) for l in value):
-        raise ValueError("readout_ls 的阶数必须为整数。")
+        raise ValueError(f"{field} 的阶数必须为整数。")
     if len(set(value)) != len(value):
-        raise ValueError("readout_ls 不能包含重复阶数。")
-    if any(l < 0 or l > config.lmax for l in value):
-        raise ValueError(f"readout_ls 的阶数必须在 0..{config.lmax} 内。")
+        raise ValueError(f"{field} 不能包含重复阶数。")
+    if any(l < 0 or l > lmax for l in value):
+        raise ValueError(f"{field} 的阶数必须在 0..{lmax} 内。")
     return tuple(sorted(value))
 
 
 def readout_mode(config: SO3Config) -> str:
-    """选择旧等变读出或逐电子 MLP；两者参数结构不同，切换需重新初始化。"""
+    """选择读出结构；切换模式需要重新初始化对应的轨道头。"""
     mode = str(config.readout_mode).lower()
-    if mode not in ("equivariant", "mlp"):
-        raise ValueError("readout_mode 只支持 'equivariant' 或 'mlp'。")
+    if mode not in ("equivariant", "mlp", "angular_column"):
+        raise ValueError("readout_mode 只支持 'equivariant'、'mlp' 或 'angular_column'。")
+    if mode == "angular_column":
+        column_sectors(config)
     if mode == "mlp":
         readout_sectors(config)
         if (not isinstance(config.readout_mlp_layers, int)
@@ -765,8 +777,8 @@ def apply_so3_network(params, positions: Array, type_features: Array, config: SO
             y[l] = jnp.concatenate((real, imag), axis=1)
     else:
         y = h
-    # 无约束读出只使用逐粒子特征；不建立全局 A，也不做粒子求和。
-    if readout_mode(config) == "mlp":
+    # 两种逐电子读出仅使用 y。
+    if readout_mode(config) != "equivariant":
         return {"h": h, "y": y}
     channels = {l: jnp.sum(y[l], axis=0) for l in y}
     A = {l: jnp.einsum("rc,cq->rq", params["readout"][str(l)], channels[l])
@@ -922,7 +934,11 @@ def sector_term_log_distribution(det_logabs, A, det_params, sectors,
 def init_wavefunction_params(key, type_dim: int, nspins: Sequence[int], natom: int,
                              determinants_per_rank: int, config: SO3Config,
                              *, full_det=True, include_bias=False):
-    """初始化所选读出结构；MLP 模式的 determinants_per_rank 即总 ndet。"""
+    """初始化所选读出。angular_column 的 determinants_per_rank 是每个 L 的 ndet。"""
+    if readout_mode(config) == "angular_column":
+        return init_column_wavefunction_params(
+            key, type_dim, nspins, natom, determinants_per_rank, config,
+            full_det=full_det, include_bias=include_bias)
     if readout_mode(config) == "mlp":
         return init_mlp_wavefunction_params(
             key, type_dim, nspins, natom, determinants_per_rank, config,
@@ -951,7 +967,7 @@ def evaluate_wavefunction(params, electron_pos: Array, atoms: Array,
                           type_features: Array, nspins: Sequence[int],
                           determinants_per_rank: int, config: SO3Config,
                           *, full_det=True):
-    """端到端求值；等变模式返回 multiplet，MLP 模式返回普通 Slater 波函数。
+    """端到端求值；angular_column 直接对每阶 M=0 的行列式求和。
 
     MLP 模式不返回 multiplet，且三种 basis 均输出实值 phase/sign。
     以下完整 multiplet 与复 phase 的约定仅适用于等变读出。
@@ -959,6 +975,11 @@ def evaluate_wavefunction(params, electron_pos: Array, atoms: Array,
     末端转换模式的 phase 为 +/-1/0；复模式为单位模复数或零。实际值为
     ``phase * exp(logabs)``。返回的 ``multiplet_*`` 按整数 l 索引。
     """
+    if readout_mode(config) == "angular_column":
+        if not full_det:
+            raise ValueError("angular_column requires one full electron determinant.")
+        return evaluate_column_wavefunction(
+            params, electron_pos, atoms, type_features, nspins, config)
     if readout_mode(config) == "mlp":
         return evaluate_mlp_wavefunction(
             params, electron_pos, atoms, type_features, nspins,
@@ -1430,5 +1451,140 @@ def make_mlp_network(key, charges, nspins, ndet: int, type_features, config: SO3
         backbone = apply_so3_network(parameters["so3"], particle_pos, type_features, config)
         flat = flatten_particle_features(backbone["y"], config)[sum(nspins):]
         return _apply_readout_hidden(flat, parameters["readout_hidden"], config)
+
+    return params, signed_network, det_distribution, orbitals, nuclear_features
+
+
+def init_column_wavefunction_params(key, type_dim, nspins, natom, ndet, config,
+                                    *, full_det=True, include_bias=False):
+    """每阶独立的轨道头；每个完整行列式恰有一列携带 L。"""
+    if not full_det:
+        raise ValueError("angular_column requires one full electron determinant.")
+    nelec = sum(nspins)
+    if min(nspins) < 0 or nelec <= 0 or ndet <= 0:
+        raise ValueError("angular_column requires nonnegative spin counts, electrons and ndet > 0.")
+    if config.use_envelope and natom <= 0:
+        raise ValueError("The orbital envelope requires at least one nucleus.")
+    dtype = config_dtype(config)
+    width = config.channels * (2 if _basis(config) == "complex_to_real" else 1)
+    scale = 1 / math.sqrt(width)
+    kb, kj, kh = jax.random.split(key, 3)
+    orbital, contractions, envelopes = {}, {}, {}
+    for l in column_sectors(config):
+        tag = str(l)
+        # 同一个 seed 下，增删其他 L 不改变已有分支的初值。
+        key_l, kl, kr = jax.random.split(jax.random.fold_in(kh, l), 3)
+        if l > 0 and nelec > 1:
+            contractions[tag] = tuple(_randn(k, (width, width), scale, dtype)
+                                      for k in (kl, kr))
+        heads, envs = [], []
+        for nspin in nspins:
+            if nspin == 0:
+                continue
+            key_l, kw, ke = jax.random.split(key_l, 3)
+            head = {"w": _randn(kw, (width, ndet, nelec), scale, dtype)}
+            scalar_columns = nelec if l == 0 else nelec - 1
+            if include_bias and scalar_columns:
+                head["b"] = jnp.zeros((ndet, scalar_columns), dtype)
+            heads.append(head)
+            envs.append(_init_envelope(ke, ndet, nelec, natom, config.envelope_sigma_init,
+                                       config.envelope_sigma_floor, config.envelope_pi_init, dtype)
+                        if config.use_envelope else None)
+        orbital[tag], envelopes[tag] = tuple(heads), tuple(envs)
+    return {
+        "so3": init_so3_params(kb, type_dim, config),
+        "contractions": contractions, "orbital": orbital, "envelope": envelopes,
+        "so3_jastrow": init_kato_jastrow_params(kj, nspins, config.jastrow_b_init, dtype)
+        if config.use_kato_jastrow else None,
+    }
+
+
+def _column_sector_matrix(values, l, heads, contraction, envelopes, electrons, atoms,
+                          nspins, config, m=0):
+    """values 为该阶的电子特征 (Ne,C,2L+1)。返回 (ndet,Ne,Ne)。"""
+    component = values[:, :, l + m]
+    if contraction is not None:
+        left, right = (jnp.einsum("icm,cd->idm", values, w) for w in contraction)
+        scalars = jnp.mean(jnp.real(jnp.conj(left) * right), axis=-1)
+    else:
+        # L=0 时它本身就是标量；单电子的 L>0 分支只有末列。
+        scalars = component
+    blocks = []
+    start = 0
+    for count, head, env in zip((n for n in nspins if n), heads, envelopes):
+        rows = slice(start, start + count)
+        start += count
+        weights = head["w"]
+        if l == 0:
+            raw = jnp.einsum("ic,cku->iku", scalars[rows], weights)
+            if "b" in head:
+                raw = raw + head["b"]
+        else:
+            last = (component[rows] @ weights[:, :, -1])[..., None]
+            if weights.shape[-1] > 1:
+                core = jnp.einsum("ic,cku->iku", scalars[rows], weights[:, :, :-1])
+                if "b" in head:
+                    core = core + head["b"]
+                raw = jnp.concatenate((core, last), axis=-1)
+            else:
+                raw = last
+        if env is not None:
+            raw = raw * apply_orbital_envelope(
+                electrons[rows], atoms, env, config.envelope_sigma_floor, config.eps)
+        blocks.append(raw.transpose((1, 0, 2)))
+    return jnp.concatenate(blocks, axis=1)
+
+
+def _column_forward_parts(params, positions, atoms, type_features, nspins, config):
+    dtype = config_dtype(config)
+    nelec = sum(nspins)
+    electrons = jnp.asarray(positions, dtype).reshape((nelec, 3))
+    atoms = jnp.asarray(atoms, dtype).reshape((-1, 3))
+    backbone = apply_so3_network(params["so3"], jnp.concatenate((electrons, atoms)),
+                                 type_features, config)
+    matrices = []
+    for l in column_sectors(config):
+        tag = str(l)
+        matrices.append(_column_sector_matrix(
+            backbone["y"][l][:nelec], l, params["orbital"][tag],
+            params["contractions"].get(tag), params["envelope"][tag],
+            electrons, atoms, nspins, config))
+    matrix = jnp.concatenate(matrices, axis=0)
+    if config.use_kato_jastrow:
+        log_j = kato_ee_jastrow(electrons, nspins, params["so3_jastrow"], config.eps)
+        matrix = matrix * jnp.exp(log_j / nelec)
+    return backbone, matrix
+
+
+def evaluate_column_wavefunction(params, positions, atoms, type_features, nspins, config):
+    """按 L 升序、再按 k 排列；固定 M=0，所有系数等于 1。"""
+    backbone, matrix = _column_forward_parts(params, positions, atoms, type_features, nspins, config)
+    signs, logs = jnp.linalg.slogdet(matrix)
+    phase, logabs = phase_logsumexp(signs, logs)
+    return {"phase": phase, "logabs": logabs, "det_sign": signs, "det_logabs": logs,
+            "orbitals": [matrix], "backbone": backbone}
+
+
+def make_column_network(key, charges, nspins, ndet, type_features, config):
+    params = init_column_wavefunction_params(key, type_features.shape[-1], nspins,
+                                            len(charges), ndet, config)
+
+    def orbitals(parameters, positions, atoms):
+        _, matrix = _column_forward_parts(parameters, positions, atoms, type_features, nspins, config)
+        return [matrix]
+
+    def signed_network(parameters, positions, atoms):
+        signs, logs = jnp.linalg.slogdet(orbitals(parameters, positions, atoms)[0])
+        return phase_logsumexp(signs, logs)
+
+    def det_distribution(parameters, positions, atoms):
+        _, logs = jnp.linalg.slogdet(orbitals(parameters, positions, atoms)[0])
+        return jax.nn.log_softmax(logs)
+
+    def nuclear_features(parameters, positions, atoms):
+        x = combine_particle_positions(positions, atoms, dtype=config_dtype(config))
+        y = apply_so3_network(parameters["so3"], x, type_features, config)["y"]
+        return jnp.concatenate([y[l][sum(nspins):].reshape((len(charges), math.prod(y[l].shape[1:])))
+                                for l in column_sectors(config)], axis=-1)
 
     return params, signed_network, det_distribution, orbitals, nuclear_features

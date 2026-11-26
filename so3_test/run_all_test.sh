@@ -19,3 +19,5 @@ python -m unittest -v so3_test.test_mlp_readout
 
 # grouped/interleaved、按阶读出、正常 VMC 配置及导数。
 python -m unittest -v so3_test.test_backbone_layout
+
+python -m unittest -v so3_test.test_angular_column

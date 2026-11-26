@@ -108,6 +108,13 @@ def build_network(
     # 同一个 so3 主干的读出消融；无 A/rank，绕开下面的旧 sector 组装。
     if gq_type == "so3":
         so3_config = _make_so3_config(so3_params, dtype=dtype)
+        if so3_utils.readout_mode(so3_config) == "angular_column":
+            if det_mode != "det" or n != sum(nspins):
+                raise ValueError("angular_column requires det_mode='det' and n=sum(nspins).")
+            mes = dp.ManyElectronSystem(charges, nspins, dp_type)
+            _, model_key = jax.random.split(key)
+            return so3_utils.make_column_network(
+                model_key, charges, nspins, ndet, mes.get_part_features(), so3_config)
         if so3_utils.readout_mode(so3_config) == "mlp":
             if det_mode != "det":
                 raise ValueError('SO(3) MLP 读出要求 det_mode="det"。')

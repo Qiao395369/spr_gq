@@ -277,7 +277,7 @@ def _get_gaoqiao_model(
             # 直接传递结构参数，旧字段名由 build 迁移；不补全 student/reload。
             so3_params = config_gq.so3_params.to_dict()
         if (config_gq.type == "so3"
-                and str(so3_params.get("readout_mode", "equivariant")).lower() == "equivariant"
+                and str(so3_params.get("readout_mode", "equivariant")).lower() in ("equivariant", "angular_column")
                 and str(so3_params.get("basis", "real")).lower() == "complex"):
             raise ValueError(
                 "当前 VMC 训练路径只向动能与优化器传递 log|psi|，会丢失复波函数的相位。"
