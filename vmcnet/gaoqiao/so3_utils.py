@@ -107,6 +107,7 @@ class SO3Config:
     readout_mlp_width: int = 64  # 仅当 layers>1 时决定隐藏层宽度。
     readout_mlp_activation: str = "silu"
     output_ls: Tuple[int, ...] = (0,)  # 仅 angular_column，允许单独的非零阶。
+    wbn_smooth_scale: bool = False  # 每个粒子、每阶独立缩放 WBN 双线性分支的输入。
 
 
 def normalize_so3_options(options: Mapping) -> dict:
@@ -724,10 +725,17 @@ def _bilinear(h, CG, params, config):
     """逐粒子 CG 张量积：提供不破坏表示类型的双线性非线性。"""
     out = {l: jnp.einsum("oc,icq->ioq", params["self"][str(l)], h[l])
            for l in h}
+    branch = h
+    if config.wbn_smooth_scale:
+        branch = {}
+        for l, block in h.items():
+            # (粒子, 通道, m)。同阶旋转保持 Hermitian 范数，所有 m 共用一个分母。
+            power = jnp.mean(jnp.real(block * jnp.conj(block)), axis=(1, 2), keepdims=True)
+            branch[l] = block / jnp.sqrt(1 + power)
     for l1, l2, lo in CG:
         p = params["paths"][f"{l1}_{l2}_{lo}"]
-        left = jnp.einsum("bc,icm->ibm", p["left"], h[l1])
-        right = jnp.einsum("bc,icn->ibn", p["right"], h[l2])
+        left = jnp.einsum("bc,icm->ibm", p["left"], branch[l1])
+        right = jnp.einsum("bc,icn->ibn", p["right"], branch[l2])
         coupled = jnp.einsum("ibm,ibn,pmn->ibp",
                              left, right, CG[l1, l2, lo], optimize=True)
         out[lo] = out[lo] + jnp.einsum("ob,ibp->iop", p["out"], coupled)

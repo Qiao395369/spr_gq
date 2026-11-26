@@ -84,6 +84,41 @@ class BackboneLayoutTest(unittest.TestCase):
             np.testing.assert_array_equal(a, b)
         self.assertGreater(float(jnp.max(jnp.abs(outputs[0] - outputs[1]))), 1e-7)
 
+    def test_wbn_smooth_scale_only_changes_quadratic_term(self):
+        # l=0、单位权重：输出为 (2h + h²/(1+mean_c(h²))) / sqrt(2)。
+        h = jnp.array([[[0.], [0.]], [[3.], [4.]], [[-12.], [1.]]])
+        eye = jnp.eye(2)
+        params = {"self": {"0": eye}, "paths": {"0_0_0": dict(left=eye, right=eye, out=eye)}}
+        cg = {(0, 0, 0): jnp.ones((1, 1, 1))}
+        def apply(x, cfg):
+            return so3._bilinear({0: x}, cg, params, cfg)[0]
+        scaled = dataclasses.replace(self.config, wbn_smooth_scale=True)
+        np.testing.assert_allclose(apply(h, self.config), (2*h + h*h) / np.sqrt(2.))
+        power = jnp.mean(h*h, axis=1, keepdims=True)
+        np.testing.assert_allclose(apply(h, scaled), (2*h + h*h/(1+power)) / np.sqrt(2.))
+        hessian = jax.hessian(lambda x: apply(x, scaled).sum())(jnp.zeros_like(h))
+        self.assertTrue(np.isfinite(hessian).all())
+
+    def test_smooth_wbn_rotates_at_each_layer(self):
+        for basis in ("real", "complex", "complex_to_real"):
+            cfg = dataclasses.replace(self.config, basis=basis, wbn_layers=6, wbn_smooth_scale=True)
+            params = so3.init_so3_params(jax.random.PRNGKey(4), self.types.shape[-1], cfg)
+            recorded = []
+            original_wbn = so3._bilinear
+            def record(*args):
+                result = original_wbn(*args)
+                recorded.append(result)
+                return result
+            with patch.object(so3, "_bilinear", side_effect=record):
+                for positions in (self.positions, self.positions @ ROTATION.T):
+                    so3.apply_so3_network(params, positions, self.types, cfg)
+            self.assertEqual(len(recorded), 12)
+            for l in range(3):
+                d = representation_matrix(l, "real" if basis == "real" else "complex")
+                for original, rotated in zip(recorded[:6], recorded[6:]):
+                    np.testing.assert_allclose(rotated[l], original[l] @ d.T,
+                                               rtol=2e-9, atol=2e-9)
+
     def test_readout_parsing_and_complex_components(self):
         for value, expected in (("all", (0, 1, 2)), ("(0,)", (0,)),
                                 ((2, 0), (0, 2)), ("[0,1]", (0, 1))):

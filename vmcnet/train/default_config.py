@@ -560,6 +560,7 @@ def get_default_gq_config() -> Dict:
         "cutoff": None,
         "wbn_layers": 1,  # 仅 grouped 使用；与 conv_layers 不能同时为 0。
         "wbn_bottleneck": None,
+        "wbn_smooth_scale": True,  # True 时，以 sqrt(1 + 同阶均方幅度) 缩放双线性分支输入。
         "basis": "real",  # real、complex、complex_to_real
         "init_l1": True,
         # 新实验可开启：使 l>0 边角向特征在粒子重合处趋于零。
